@@ -1,5 +1,6 @@
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+# Runs at 10:00 America/New_York while the regular equity session is open.
 # m h dom mon dow user  command
-0 18 * * 1-5 root /app/run.sh >> /var/log/cron.log 2>&1
+0 10 * * 1-5 root /app/run.sh >> /var/log/cron.log 2>&1

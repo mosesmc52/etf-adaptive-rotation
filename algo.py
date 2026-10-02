@@ -107,6 +107,11 @@ def main():
     if email_positions and (not to_addresses or not os.getenv("FROM_ADDRESS")):
         raise ValueError("EMAIL_POSITIONS requires FROM_ADDRESS and TO_ADDRESSES.")
     print(f"Running in {app_state} mode")
+    print(
+        "Broker endpoint: "
+        f"{'paper' if is_paper_account() else 'live'} | "
+        f"Forced rebalance: {args.force_rebalance}"
+    )
 
     api = AlpacaAPI.from_env(
         api_key=os.getenv("ALPACA_KEY_ID"),
@@ -190,7 +195,15 @@ def main():
         ]
     )
     if not is_observe:
-        lines.extend(["", "Orders (simulated):" if app_state == "PAPER" else "Orders:"])
+        if result.get("status") == "orders_queued":
+            order_heading = "Orders queued for the next market session:"
+        elif result.get("status") == "pending":
+            order_heading = "Orders awaiting execution:"
+        elif app_state == "PAPER":
+            order_heading = "Orders (simulated):"
+        else:
+            order_heading = "Orders:"
+        lines.extend(["", order_heading])
         lines.extend(
             f"{o['symbol']}: {o['side']} {o['qty']} shares"
             for o in result.get("orders", [])

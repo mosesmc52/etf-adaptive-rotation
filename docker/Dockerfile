@@ -2,7 +2,7 @@ FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    TZ=America/Bogota \
+    TZ=America/New_York \
     DEBIAN_FRONTEND=noninteractive
 
 WORKDIR /app
@@ -12,6 +12,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       cron nano gcc supervisor tzdata \
       curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+
+# Keep cron and application calendar checks on the same New York clock.
+RUN ln -snf /usr/share/zoneinfo/${TZ} /etc/localtime \
+ && echo "${TZ}" > /etc/timezone
 
 RUN pip install --upgrade pip --no-cache-dir && pip install poetry --no-cache-dir
 

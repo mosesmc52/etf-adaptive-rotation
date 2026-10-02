@@ -47,21 +47,22 @@ class RotationTests(unittest.TestCase):
         self.state = Path(self.temp.name) / "state.json"
         self.cfg = StrategyConfig()
         rng = np.random.default_rng(123)
-        dates = pd.bdate_range("2023-01-01", "2026-09-21")
+        dates = pd.bdate_range("2023-01-01", "2026-09-30")
         self.prices = pd.DataFrame(100 * np.exp(np.cumsum(
             rng.normal(0.001, 0.01, (len(dates), 6)), axis=0)),
             index=dates, columns=[*self.cfg.universe, self.cfg.cash])
         self.api = FakeAPI()
 
     def run_iteration(self, **kwargs):
+        now = kwargs.pop("now", "2026-09-30 10:00")
         return run_single_iteration(self.api, prices=self.prices,
                                     execution_prices=self.prices.iloc[-2],
-                                    state_path=self.state, now="2026-09-21 10:00", **kwargs)
+                                    state_path=self.state, now=now, **kwargs)
 
     def test_preview_uses_total_equity_and_completed_month(self):
         result = self.run_iteration(equity_fraction=0.25)
         self.assertEqual(result["allocation_value"], 25000)
-        self.assertEqual(result["signal_date"], "2026-08-31")
+        self.assertEqual(result["signal_date"], "2026-09-29")
         self.assertGreater(sum(result["target_values"].values()), 0)
         self.assertGreaterEqual(result["target_weights"][self.cfg.cash], 0)
         self.assertEqual(self.api.orders, [])
@@ -74,7 +75,7 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(self.run_iteration(is_live_trade=True)["reason"], "already_rebalanced_this_month")
         self.assertEqual(len(self.api.orders), count)
         forced = self.run_iteration(force_rebalance=True)
-        self.assertEqual(forced["signal_date"], "2026-09-18")
+        self.assertEqual(forced["signal_date"], "2026-09-29")
         sides = [o["side"] for o in self.api.orders]
         self.assertEqual(sides, sorted(sides, key=lambda s: s != "sell"))
 
@@ -87,10 +88,26 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(len(self.api.orders), 1)
         self.assertNotIn("last_rebalance_month", json.loads(self.state.read_text()))
 
-    def test_closed_market_does_not_submit(self):
+    def test_closed_market_queues_and_reconciles_orders(self):
         self.api.get_clock = lambda: SimpleNamespace(is_open=False)
-        self.assertEqual(self.run_iteration(is_live_trade=True)["reason"], "market_closed")
-        self.assertEqual(self.api.orders, [])
+        result = self.run_iteration(is_live_trade=True)
+        self.assertEqual(result["status"], "orders_queued")
+        self.assertEqual(result["reason"], "orders_queued_for_next_session")
+        self.assertTrue(result["weights"])
+        self.assertTrue(result["orders"])
+        self.assertTrue(result["meta"]["trade_today"])
+        self.assertEqual(len(self.api.orders), len(result["orders"]))
+        state = json.loads(self.state.read_text())
+        self.assertTrue(state["pending"]["submission_complete"])
+        submitted_count = len(self.api.orders)
+        self.api.status = "accepted"
+        pending = self.run_iteration(is_live_trade=True)
+        self.assertEqual(pending["status"], "pending")
+        self.assertEqual(len(self.api.orders), submitted_count)
+        self.api.status = "filled"
+        reconciled = self.run_iteration(is_live_trade=True)
+        self.assertEqual(reconciled["reason"], "queued_orders_filled")
+        self.assertIsNone(json.loads(self.state.read_text())["pending"])
 
     def test_paper_account_setting(self):
         with patch.dict("os.environ", {"ALPACA_PAPER": "true"}):
@@ -99,7 +116,7 @@ class RotationTests(unittest.TestCase):
             self.assertFalse(is_paper_account())
 
     def test_observe_cadence_and_snapshot_do_not_write_state(self):
-        result = self.run_iteration(persist_state=False)
+        result = self.run_iteration(persist_state=False, now="2026-09-21 10:00")
         self.assertEqual(result["reason"], "not_scheduled_rebalance_day")
         self.assertFalse(result["meta"]["trade_today"])
         snapshot = self.run_iteration(persist_state=False, force_rebalance=True)

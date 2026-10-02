@@ -88,7 +88,7 @@ def monthly_rebalance_day(date):
     sessions = mcal.get_calendar("NYSE").valid_days(
         start, start + pd.offsets.MonthEnd(0)
     )
-    return sessions[0].tz_localize(None)
+    return sessions[-1].tz_localize(None)
 
 
 def result_trade_today(result):
@@ -531,9 +531,9 @@ def run_single_iteration(
 ):
     """Preview or execute one rebalance.
 
-    Normal runs use the previous calendar month's final session and execute once
-    per calendar month, on the first invocation during an open market. Force uses
-    the latest completed daily session and bypasses only the monthly gate.
+    Normal runs execute on the final NYSE session of each calendar month using
+    the latest completed daily session. Force uses that same latest completed
+    data and bypasses only the monthly calendar gate.
     ``equity_fraction`` multiplies total account equity, NOT cash/buying power.
     ``is_live_trade`` enables submissions through the supplied Alpaca adapter.
     The caller configures whether that adapter uses a paper or live account.
@@ -544,7 +544,6 @@ def run_single_iteration(
     simulated monthly rebalance. Omitted persistence follows is_live_trade.
     """
     cfg = config or StrategyConfig()
-    observe_only = persist_state is False
     # Existing direct previews remain stateless. PAPER callers opt into simulation state.
     persist_state = is_live_trade if persist_state is None else persist_state
     if is_live_trade and not persist_state:
@@ -600,23 +599,63 @@ def run_single_iteration(
     with context as state:
         if state and state.get("account_id") != account_id:
             raise ValueError("State file belongs to a different Alpaca account.")
-        if state.get("pending"):
-            raise RuntimeError(
-                f"Unfinished rebalance in {path}; reconcile its orders before clearing pending."
-            )
+        pending = state.get("pending")
+        if pending:
+            if not is_live_trade or not pending.get("submission_complete"):
+                raise RuntimeError(
+                    f"Unfinished rebalance in {path}; reconcile its orders before clearing pending."
+                )
+            order_statuses = {}
+            for order_id in pending.get("submitted", []):
+                order = api.get_order(order_id)
+                order_statuses[order_id] = getattr(order.status, "value", order.status)
+            failed = {
+                order_id: status
+                for order_id, status in order_statuses.items()
+                if status
+                in {"canceled", "expired", "rejected", "suspended", "done_for_day"}
+            }
+            if failed:
+                raise RuntimeError(
+                    f"Queued rebalance has terminal orders {failed}; reconcile {path}."
+                )
+            if order_statuses and all(
+                status == "filled" for status in order_statuses.values()
+            ):
+                state.update(
+                    last_rebalance_month=pending["month"],
+                    last_signal_date=pending.get("signal_date"),
+                    selected=pending.get("selected", []),
+                    pending=None,
+                )
+                save_state(path, state)
+                return {
+                    "status": "rebalanced",
+                    "reason": "queued_orders_filled",
+                    "month": pending["month"],
+                    "weights": pending.get("weights", {}),
+                    "orders": [],
+                    "order_statuses": order_statuses,
+                    "meta": {**meta, "trade_today": True},
+                }
+            return {
+                "status": "pending",
+                "reason": "orders_queued_for_next_session",
+                "month": pending["month"],
+                "weights": pending.get("weights", {}),
+                "orders": pending.get("plan", []),
+                "order_statuses": order_statuses,
+                "meta": {
+                    **meta,
+                    "trade_today": False,
+                    "reason": "orders_queued_for_next_session",
+                },
+            }
         if not force_rebalance and state.get("last_rebalance_month") == month:
             return skipped("already_rebalanced_this_month")
-        if observe_only and not force_rebalance and today != scheduled_day:
+        if not force_rebalance and today != scheduled_day:
             return skipped("not_scheduled_rebalance_day")
-        if is_live_trade:
-            if getattr(account, "trading_blocked", False):
-                raise RuntimeError("Alpaca account is blocked from trading.")
-            if not api.get_clock().is_open:
-                return skipped("market_closed")
-            if any(order.symbol in symbols for order in api.list_orders()):
-                raise RuntimeError(
-                    "Open orders exist for strategy ETFs; wait for or reconcile them first."
-                )
+        market_is_open = bool(api.get_clock().is_open) if is_live_trade else False
 
         if prices is None:
             prices = load_prices(
@@ -627,19 +666,13 @@ def run_single_iteration(
                 feed=feed,
             )
         prices = normalize_prices(prices, symbols, today)
-        candidates = (
-            prices
-            if force_rebalance
-            else prices.loc[prices.index < today.replace(day=1)]
-        )
+        candidates = prices
         if candidates.empty:
             raise ValueError("No completed signal session available.")
         date = candidates.index[-1]
-        expected_month = (today.to_period("M") - 1) if not force_rebalance else None
-        if expected_month is not None and date.to_period("M") != expected_month:
-            raise ValueError("Price history does not include the previous month.")
-        boundary = today if force_rebalance else today.replace(day=1)
-        if (boundary - date).days > 7 or prices.loc[date, list(symbols)].isna().any():
+        if not force_rebalance and date.to_period("M") != today.to_period("M"):
+            raise ValueError("Price history does not include this month's latest session.")
+        if (today - date).days > 7 or prices.loc[date, list(symbols)].isna().any():
             raise ValueError("Signal prices are stale or missing for one or more ETFs.")
         needed = max(
             max(cfg.momentum_lookbacks) + 1,
@@ -705,17 +738,18 @@ def run_single_iteration(
             "high_vol_weight_reduction": signal["high_vol_weight_reduction"],
             "orders": plan,
         }
+        result_meta = {
+            **meta,
+            "trade_today": True,
+            "market_data_date": result["signal_date"],
+            "gross_risky": float(risky.sum()),
+            "cash_weight": weights[cfg.cash],
+            "momentum_leverage_state": signal["momentum_leverage_state"],
+            "current_gross_cap": signal["current_gross_cap"],
+        }
         if not is_live_trade:
             result["weights"] = weights
-            result["meta"] = {
-                **meta,
-                "trade_today": True,
-                "market_data_date": result["signal_date"],
-                "gross_risky": float(risky.sum()),
-                "cash_weight": weights[cfg.cash],
-                "momentum_leverage_state": signal["momentum_leverage_state"],
-                "current_gross_cap": signal["current_gross_cap"],
-            }
+            result["meta"] = result_meta
             if persist_state:
                 state.update(
                     account_id=account_id,
@@ -728,6 +762,25 @@ def run_single_iteration(
                 result["status"] = "simulated"
             return result
 
+        if not plan:
+            state.update(
+                account_id=account_id,
+                last_rebalance_month=month,
+                last_signal_date=result["signal_date"],
+                selected=selected,
+                pending=None,
+            )
+            save_state(path, state)
+            result.update(status="rebalanced", weights=weights, meta=result_meta)
+            return result
+
+        if getattr(account, "trading_blocked", False):
+            raise RuntimeError("Alpaca account is blocked from trading.")
+        if any(order.symbol in symbols for order in api.list_orders()):
+            raise RuntimeError(
+                "Open orders exist for strategy ETFs; wait for or reconcile them first."
+            )
+
         # Check estimated funding before any sales; recheck after sale fills below.
         sells = sum(o["estimated_notional"] for o in plan if o["side"] == "sell")
         buys = sum(o["estimated_notional"] for o in plan if o["side"] == "buy")
@@ -736,11 +789,19 @@ def run_single_iteration(
             raise RuntimeError("Insufficient buying power for the target allocation.")
         state.update(
             account_id=account_id,
-            pending={"month": month, "plan": plan, "submitted": []},
+            pending={
+                "month": month,
+                "signal_date": result["signal_date"],
+                "selected": selected,
+                "weights": weights,
+                "plan": plan,
+                "submitted": [],
+                "submission_complete": False,
+            },
         )
         save_state(path, state)
         for order in plan:
-            if order["side"] == "buy":
+            if market_is_open and order["side"] == "buy":
                 available = float(api.get_account().buying_power)
                 if (
                     not math.isfinite(available)
@@ -758,6 +819,8 @@ def run_single_iteration(
             )
             state["pending"]["submitted"].append(str(submitted.id))
             save_state(path, state)
+            if not market_is_open:
+                continue
             deadline = time.monotonic() + order_timeout
             while True:
                 current = api.get_order(str(submitted.id))
@@ -779,6 +842,21 @@ def run_single_iteration(
                         f"Order {submitted.id} not filled; rebalance remains pending."
                     )
                 time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+        state["pending"]["submission_complete"] = True
+        save_state(path, state)
+        if not market_is_open:
+            result.update(
+                status="orders_queued",
+                reason="orders_queued_for_next_session",
+                weights=weights,
+                order_ids=list(state["pending"]["submitted"]),
+                meta={
+                    **result_meta,
+                    "trade_today": True,
+                    "reason": "orders_queued_for_next_session",
+                },
+            )
+            return result
         state.update(
             last_rebalance_month=month,
             last_signal_date=result["signal_date"],
@@ -788,15 +866,7 @@ def run_single_iteration(
         save_state(path, state)
         result["status"] = "rebalanced"
         result["weights"] = weights
-        result["meta"] = {
-            **meta,
-            "trade_today": True,
-            "market_data_date": result["signal_date"],
-            "gross_risky": float(risky.sum()),
-            "cash_weight": weights[cfg.cash],
-            "momentum_leverage_state": signal["momentum_leverage_state"],
-            "current_gross_cap": signal["current_gross_cap"],
-        }
+        result["meta"] = result_meta
         return result
 
 

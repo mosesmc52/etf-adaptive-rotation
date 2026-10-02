@@ -43,6 +43,16 @@ override environment defaults; `--no-force-rebalance` disables forced rebalancin
 `FORCE_REBALANCE` remains a fallback alias for `FORCED_REBALANCE`.
 `STATE_PATH` optionally overrides the journal path.
 
+The Docker scheduler runs at 10:00 America/New_York on weekdays. With
+`FORCED_REBALANCE=false`, the strategy acts only on the final NYSE trading
+session of each month and uses the most recent completed daily prices (normally
+the prior session). `FORCED_REBALANCE=true` bypasses this calendar gate. Restore
+it to `false` after a successful forced run, or every weekday run can rebalance.
+When LIVE runs while the market is closed, it calculates its targets and submits
+DAY market orders to Alpaca. Alpaca queues these orders for the next trading
+session. The state journal retains their order IDs and blocks duplicate orders;
+later runs reconcile them as pending, filled, canceled, expired, or rejected.
+
 Observe: `APP_STATE=OBSERVE poetry run python algo.py --equity-fraction 0.5`
 
 Submit to the configured account: `APP_STATE=LIVE poetry run python algo.py --equity-fraction 0.5`
@@ -52,7 +62,7 @@ Following the reporting workflow, only LIVE submits orders. `ALPACA_PAPER`
 independently selects the broker endpoint: LIVE with ALPACA_PAPER=true submits
 to Alpaca's paper account. PAPER simulates allocations and persists monthly
 completion in a separate default simulation journal without submitting orders.
-OBSERVE changes no journal files and signals trading only on the first NYSE
+OBSERVE changes no journal files and signals trading only on the final NYSE
 session of the month, unless forced. Off-schedule observations still calculate
 current allocations for reports while retaining `trade_today=false`.
 
@@ -72,9 +82,10 @@ force_rebalance=False)` implements the notebook strategy. The fraction applies
 to total account equity. Strategy-symbol holdings are managed in full; other
 symbols are left alone. Do not share strategy symbols with another strategy.
 
-By default, the first invocation during market hours each month uses the previous
-month's final available session. `--force-rebalance` bypasses the monthly gate
-and uses the latest completed session. Preview runs do not mark a month traded.
+By default, the strategy trades on the final NYSE session of the month using the
+latest completed session as its signal. This avoids using that day's closing
+price before it exists. `--force-rebalance` bypasses the monthly calendar gate.
+Preview runs do not mark a month traded.
 Alpaca adjusted daily bars drive signals; unadjusted recent closes estimate order
 quantities. Results can differ from the notebook's Yahoo data and simulated fills.
 The notebook's momentum leverage gate is preserved. Exposure is normally capped
