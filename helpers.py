@@ -80,15 +80,16 @@ def get_app_state():
     return state
 
 
-def monthly_rebalance_day(date):
+def nyse_sessions(start, end):
     import pandas_market_calendars as mcal
 
+    return mcal.get_calendar("NYSE").valid_days(start, end).tz_localize(None)
+
+
+def monthly_rebalance_day(date):
     date = pd.Timestamp(date).tz_localize(None).normalize()
     start = date.replace(day=1)
-    sessions = mcal.get_calendar("NYSE").valid_days(
-        start, start + pd.offsets.MonthEnd(0)
-    )
-    return sessions[-1].tz_localize(None)
+    return nyse_sessions(start, start + pd.offsets.MonthEnd(0))[-1]
 
 
 def result_trade_today(result):
@@ -130,8 +131,8 @@ def build_strategy_snapshot_for_reporting(
 
 @dataclass(frozen=True)
 class StrategyConfig:
-    universe: tuple = ("QQQ", "VXUS", "TLT", "GLD", "VNQ")
-    cash: str = "BIL"
+    universe: tuple = ("SPY", "VXUS", "TLT", "GLD", "VNQ")
+    cash: str = "SGOV"
     history_start: str = "2007-01-01"
     top_n: int = 2
     exit_rank: int = 5
@@ -140,15 +141,15 @@ class StrategyConfig:
     trend_ma: int = 150
     vol_lookback: int = 20
     target_vol: float = 0.20
-    use_momentum_leverage_gate: bool = True
-    max_gross_exposure: float = 1.50
+    use_momentum_leverage_gate: bool = False
+    max_gross_exposure: float = 1.00
     normal_gross_cap: float = 1.00
     leverage_momentum_lookbacks: tuple = (63, 126, 252)
     leverage_on_required_positive: int = 3
     leverage_off_min_positive: int = 2
     high_vol_adjustment_enabled: bool = True
     high_vol_threshold: float = 1.20
-    high_vol_weight_multiplier: float = 0.70
+    high_vol_weight_multiplier: float = 0.40
     high_vol_reference_lookback: int = 252
     use_ema_smoothing: bool = True
     ema_alpha: float = 0.30
@@ -371,12 +372,23 @@ def apply_high_vol_adjustment(risky, date, research, cfg):
 
 
 def calculate_signal_target(prices, research, target_date, cfg):
-    """Replay month-end selection and leverage state through ``target_date``."""
-    sessions = pd.Series(prices.index, index=prices.index)
-    signal_dates = list(
-        pd.DatetimeIndex(sessions.resample("ME").last().dropna().values)
+    """Replay prior-session signals for NYSE month-end rebalances."""
+    month_end = target_date + pd.offsets.MonthEnd(0)
+    sessions = nyse_sessions(prices.index[0], month_end)
+    month_ends = pd.Series(sessions, index=sessions).resample("ME").last().dropna()
+    previous_session = pd.Series(sessions, index=sessions).shift(1)
+    warmup = max(
+        *cfg.momentum_lookbacks, *cfg.leverage_momentum_lookbacks,
+        cfg.trend_ma - 1, cfg.vol_lookback,
     )
-    signal_dates = [date for date in signal_dates if date <= target_date]
+    eligible_dates = prices.index[warmup:]
+    cash_start = prices[cfg.cash].first_valid_index()
+    signal_dates = [
+        date for date in previous_session.loc[month_ends].dropna()
+        if cash_start is not None
+        and cash_start <= date <= target_date
+        and date in eligible_dates
+    ]
     if target_date not in signal_dates:
         signal_dates.append(target_date)
     previous = []
@@ -666,13 +678,16 @@ def run_single_iteration(
                 feed=feed,
             )
         prices = normalize_prices(prices, symbols, today)
-        candidates = prices
-        if candidates.empty:
+        if prices.empty:
             raise ValueError("No completed signal session available.")
+        sessions = nyse_sessions(prices.index[0], today - pd.Timedelta(days=1))
+        candidates = prices.reindex(sessions)
+        if candidates.empty:
+            raise ValueError("No completed NYSE signal session available.")
         date = candidates.index[-1]
         if not force_rebalance and date.to_period("M") != today.to_period("M"):
             raise ValueError("Price history does not include this month's latest session.")
-        if (today - date).days > 7 or prices.loc[date, list(symbols)].isna().any():
+        if (today - date).days > 7 or candidates.loc[date, list(symbols)].isna().any():
             raise ValueError("Signal prices are stale or missing for one or more ETFs.")
         needed = max(
             max(cfg.momentum_lookbacks) + 1,
@@ -686,6 +701,17 @@ def run_single_iteration(
             )
         research = prepare_research_data(candidates, cfg)
         positions = api.list_positions()
+        retired = set(state.get("selected", [])) - set(symbols)
+        held_retired = sorted(
+            position.symbol for position in positions
+            if position.symbol in retired and Decimal(str(position.qty)) != 0
+        )
+        if is_live_trade and held_retired:
+            raise RuntimeError(
+                "Previously selected ETFs are still held outside the configured universe: "
+                + ", ".join(held_retired)
+                + ". Reconcile these positions before switching the live strategy."
+            )
         signal = calculate_signal_target(candidates, research, date, cfg)
         selected = signal["selected"]
         ranks = signal["ranks"]

@@ -1,4 +1,5 @@
 import ast
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
@@ -9,7 +10,8 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-from helpers import (StrategyConfig, calculate_signal_target, is_paper_account,
+from algo import strategy_config_from_env
+from helpers import (StrategyConfig, calculate_signal_target, is_paper_account, nyse_sessions,
                      prepare_research_data, run_single_iteration, export_strategy_json)
 
 
@@ -23,7 +25,7 @@ class FakeAPI:
                                buying_power="200000", trading_blocked=False)
 
     def list_positions(self):
-        return [SimpleNamespace(symbol="BIL", qty="100"),
+        return [SimpleNamespace(symbol="SGOV", qty="100"),
                 SimpleNamespace(symbol="OTHER", qty="25")]
 
     def get_clock(self):
@@ -47,7 +49,7 @@ class RotationTests(unittest.TestCase):
         self.state = Path(self.temp.name) / "state.json"
         self.cfg = StrategyConfig()
         rng = np.random.default_rng(123)
-        dates = pd.bdate_range("2023-01-01", "2026-09-30")
+        dates = nyse_sessions("2023-01-01", "2026-09-30")
         self.prices = pd.DataFrame(100 * np.exp(np.cumsum(
             rng.normal(0.001, 0.01, (len(dates), 6)), axis=0)),
             index=dates, columns=[*self.cfg.universe, self.cfg.cash])
@@ -68,6 +70,38 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(self.api.orders, [])
         self.assertFalse(self.state.exists())
         self.assertNotIn("OTHER", [o["symbol"] for o in result["orders"]])
+        self.assertIn("SPY", result["target_weights"])
+        self.assertIn("SGOV", result["target_weights"])
+        self.assertLessEqual(sum(result["target_weights"].values()), 1.0 + 1e-9)
+
+    def test_strategy_environment_defaults_and_leverage_override(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(strategy_config_from_env(), self.cfg)
+        with patch.dict("os.environ", {
+            "CASH_ETF": "BIL",
+            "ETF_UNIVERSE": "QQQ,VXUS,TLT,GLD,VNQ",
+            "USE_MOMENTUM_LEVERAGE_GATE": "true",
+            "MAX_GROSS_EXPOSURE": "1.5",
+        }, clear=True):
+            config = strategy_config_from_env()
+        self.assertEqual(config.universe[0], "QQQ")
+        self.assertEqual(config.cash, "BIL")
+        self.assertTrue(config.use_momentum_leverage_gate)
+        self.assertEqual(config.max_gross_exposure, 1.5)
+
+    def test_missing_previous_session_is_not_used_for_orders(self):
+        self.prices = self.prices.drop(pd.Timestamp("2026-09-29"))
+        with self.assertRaisesRegex(ValueError, "stale or missing"):
+            self.run_iteration(is_live_trade=True)
+        self.assertEqual(self.api.orders, [])
+
+    def test_live_switch_requires_reconciling_held_retired_etf(self):
+        self.state.write_text(json.dumps({"account_id": "test", "selected": ["QQQ"]}))
+        self.api.list_positions = lambda: [SimpleNamespace(symbol="QQQ", qty="2")]
+        self.assertTrue(self.run_iteration()["target_weights"])
+        with self.assertRaisesRegex(RuntimeError, "still held.*QQQ"):
+            self.run_iteration(is_live_trade=True)
+        self.assertEqual(self.api.orders, [])
 
     def test_monthly_gate_and_force(self):
         self.assertEqual(self.run_iteration(is_live_trade=True)["status"], "rebalanced")
@@ -146,8 +180,8 @@ class RotationTests(unittest.TestCase):
         notebook = Path(__file__).resolve().parents[1] / "backtest/strategy/diversified_etf_rotation_backtest.ipynb"
         cells = json.loads(notebook.read_text())["cells"]
         names = {"calculate_momentum", "calculate_trend_filter", "calculate_volatility",
-                 "calculate_leverage_momentum", "prepare_research_data", "_weekly_signal_dates",
-                 "generate_weekly_selection", "apply_high_vol_adjustment",
+                 "calculate_leverage_momentum", "prepare_research_data", "rebalance_schedule",
+                 "generate_global_selection", "apply_high_vol_adjustment",
                  "calculate_pre_leverage_weights", "apply_vol_target"}
         definitions = []
         for cell in cells:
@@ -164,24 +198,34 @@ class RotationTests(unittest.TestCase):
                     pd.testing.assert_frame_equal(actual[key][subkey], expected[key][subkey])
             else:
                 pd.testing.assert_frame_equal(actual[key], expected[key])
-        cfg = SimpleNamespace(**self.cfg.__dict__, rebalance_frequency="ME")
-        selection = namespace["generate_weekly_selection"](expected, self.prices, cfg)
-        targets, diagnostics = namespace["apply_vol_target"](
-            selection, expected, self.prices, cfg
+        sessions = self.prices.index
+        month_ends = pd.Series(sessions, index=sessions).resample("ME").last()
+        schedule = namespace["rebalance_schedule"](
+            self.prices, pd.DatetimeIndex(month_ends), self.cfg
         )
-        latest = calculate_signal_target(
-            self.prices, actual, self.prices.index[-1], self.cfg
+        selection = namespace["generate_global_selection"](
+            expected, pd.DatetimeIndex(schedule), self.cfg
         )
-        expected_weights = targets.iloc[-1]
-        for symbol in self.cfg.universe:
-            self.assertAlmostEqual(
-                latest["risky"].get(symbol, 0), expected_weights[symbol]
+        configs = (self.cfg, replace(
+            self.cfg, max_gross_exposure=1.50, use_momentum_leverage_gate=True
+        ))
+        for config in configs:
+            targets, diagnostics = namespace["apply_vol_target"](
+                selection, expected, self.prices, config
             )
-        expected_diag = diagnostics.iloc[-1]
-        self.assertEqual(
-            latest["momentum_leverage_state"],
-            expected_diag["Momentum_Leverage_State"],
-        )
-        self.assertAlmostEqual(
-            latest["current_gross_cap"], expected_diag["Current_Gross_Cap"]
-        )
+            for date in schedule.tail(6):
+                with self.subTest(date=date, cap=config.max_gross_exposure):
+                    latest = calculate_signal_target(
+                        self.prices.loc[:date], actual, date, config
+                    )
+                    for symbol in config.universe:
+                        self.assertAlmostEqual(
+                            latest["risky"].get(symbol, 0), targets.at[date, symbol]
+                        )
+                    self.assertEqual(
+                        latest["momentum_leverage_state"],
+                        diagnostics.at[date, "Momentum_Leverage_State"],
+                    )
+                    self.assertAlmostEqual(
+                        latest["current_gross_cap"], diagnostics.at[date, "Current_Gross_Cap"]
+                    )

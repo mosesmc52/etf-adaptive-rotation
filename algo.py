@@ -30,12 +30,13 @@ from SES import AmazonSES
 
 def strategy_config_from_env():
     """Read strategy settings after .env has been loaded."""
+    defaults = StrategyConfig()
     config = StrategyConfig(
         universe=tuple(
             s.strip().upper()
-            for s in os.getenv("ETF_UNIVERSE", "QQQ,VXUS,TLT,GLD,VNQ").split(",")
+            for s in os.getenv("ETF_UNIVERSE", ",".join(defaults.universe)).split(",")
         ),
-        cash=os.getenv("CASH_ETF", "BIL").strip().upper(),
+        cash=os.getenv("CASH_ETF", defaults.cash).strip().upper(),
         history_start=os.getenv("HISTORY_START", "2007-01-01"),
         top_n=getenv_int("TOP_N", 2),
         exit_rank=getenv_int("EXIT_RANK", 5),
@@ -51,9 +52,9 @@ def strategy_config_from_env():
         vol_lookback=getenv_int("VOL_LOOKBACK", 20),
         target_vol=getenv_float("TARGET_VOL", 0.20),
         use_momentum_leverage_gate=str2bool(
-            os.getenv("USE_MOMENTUM_LEVERAGE_GATE", True)
+            os.getenv("USE_MOMENTUM_LEVERAGE_GATE", defaults.use_momentum_leverage_gate)
         ),
-        max_gross_exposure=getenv_float("MAX_GROSS_EXPOSURE", 1.50),
+        max_gross_exposure=getenv_float("MAX_GROSS_EXPOSURE", defaults.max_gross_exposure),
         normal_gross_cap=getenv_float("NORMAL_GROSS_CAP", 1.00),
         leverage_momentum_lookbacks=tuple(
             int(n.strip())
@@ -65,7 +66,9 @@ def strategy_config_from_env():
             os.getenv("HIGH_VOL_ADJUSTMENT_ENABLED", True)
         ),
         high_vol_threshold=getenv_float("HIGH_VOL_THRESHOLD", 1.20),
-        high_vol_weight_multiplier=getenv_float("HIGH_VOL_WEIGHT_MULTIPLIER", 0.40),
+        high_vol_weight_multiplier=getenv_float(
+            "HIGH_VOL_WEIGHT_MULTIPLIER", defaults.high_vol_weight_multiplier
+        ),
         high_vol_reference_lookback=getenv_int("HIGH_VOL_REFERENCE_LOOKBACK", 252),
         use_ema_smoothing=str2bool(os.getenv("USE_EMA_SMOOTHING", True)),
         ema_alpha=getenv_float("EMA_ALPHA", 0.30),
