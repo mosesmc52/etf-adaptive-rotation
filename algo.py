@@ -36,7 +36,7 @@ def strategy_config_from_env():
             s.strip().upper()
             for s in os.getenv("ETF_UNIVERSE", ",".join(defaults.universe)).split(",")
         ),
-        cash=os.getenv("CASH_ETF", "BIL").strip().upper(),
+        cash=os.getenv("CASH_ETF", defaults.cash).strip().upper(),
         history_start=os.getenv("HISTORY_START", "2007-01-01"),
         top_n=getenv_int("TOP_N", 2),
         exit_rank=getenv_int("EXIT_RANK", 5),

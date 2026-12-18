@@ -132,7 +132,7 @@ def build_strategy_snapshot_for_reporting(
 @dataclass(frozen=True)
 class StrategyConfig:
     universe: tuple = ("SPY", "VXUS", "TLT", "GLD", "VNQ")
-    cash: str = "BIL"
+    cash: str = "SGOV"
     history_start: str = "2007-01-01"
     top_n: int = 2
     exit_rank: int = 5

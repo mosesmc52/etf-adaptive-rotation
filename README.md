@@ -10,7 +10,7 @@ Strategy settings are read in `algo.py` and passed as `config` to
 
 ```dotenv
 ETF_UNIVERSE=SPY,VXUS,TLT,GLD,VNQ
-CASH_ETF=BIL
+CASH_ETF=SGOV
 HISTORY_START=2007-01-01
 TOP_N=2
 EXIT_RANK=5
@@ -98,7 +98,11 @@ raised above 1.00, volatility targeting can use leverage without the momentum
 check. Target caps apply at rebalance. Actual exposure can drift with prices.
 The strategy replays signals from the NYSE session before each historical
 month-end rebalance to reproduce selection and gate state. During leverage,
-BIL stays at zero and `financing_value` reports the amount above 100%.
+the cash ETF stays at zero and `financing_value` reports the amount above 100%.
+
+If you switch `CASH_ETF` from BIL to SGOV, review any BIL held for the strategy
+before the next live rebalance. The switch leaves existing BIL outside the
+strategy's order plan.
 
 Before switching an existing QQQ allocation to SPY, reconcile any QQQ still
 held for this strategy. Symbols outside the configured universe are left alone.

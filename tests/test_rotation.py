@@ -25,7 +25,7 @@ class FakeAPI:
                                buying_power="200000", trading_blocked=False)
 
     def list_positions(self):
-        return [SimpleNamespace(symbol="BIL", qty="100"),
+        return [SimpleNamespace(symbol="SGOV", qty="100"),
                 SimpleNamespace(symbol="OTHER", qty="25")]
 
     def get_clock(self):
@@ -71,18 +71,21 @@ class RotationTests(unittest.TestCase):
         self.assertFalse(self.state.exists())
         self.assertNotIn("OTHER", [o["symbol"] for o in result["orders"]])
         self.assertIn("SPY", result["target_weights"])
+        self.assertIn("SGOV", result["target_weights"])
         self.assertLessEqual(sum(result["target_weights"].values()), 1.0 + 1e-9)
 
     def test_strategy_environment_defaults_and_leverage_override(self):
         with patch.dict("os.environ", {}, clear=True):
             self.assertEqual(strategy_config_from_env(), self.cfg)
         with patch.dict("os.environ", {
+            "CASH_ETF": "BIL",
             "ETF_UNIVERSE": "QQQ,VXUS,TLT,GLD,VNQ",
             "USE_MOMENTUM_LEVERAGE_GATE": "true",
             "MAX_GROSS_EXPOSURE": "1.5",
         }, clear=True):
             config = strategy_config_from_env()
         self.assertEqual(config.universe[0], "QQQ")
+        self.assertEqual(config.cash, "BIL")
         self.assertTrue(config.use_momentum_leverage_gate)
         self.assertEqual(config.max_gross_exposure, 1.5)
 
