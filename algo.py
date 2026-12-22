@@ -29,7 +29,7 @@ from SES import AmazonSES
 
 
 def strategy_config_from_env():
-    """Read strategy settings after .env has been loaded."""
+    """Apply environment overrides to the live top-two strategy defaults."""
     defaults = StrategyConfig()
     config = StrategyConfig(
         universe=tuple(

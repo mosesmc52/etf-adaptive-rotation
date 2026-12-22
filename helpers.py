@@ -131,7 +131,7 @@ def build_strategy_snapshot_for_reporting(
 
 @dataclass(frozen=True)
 class StrategyConfig:
-    universe: tuple = ("SPY", "VXUS", "TLT", "GLD", "VNQ")
+    universe: tuple = ("SPY", "VXUS", "TLT", "GLD")
     cash: str = "SGOV"
     history_start: str = "2007-01-01"
     top_n: int = 2
@@ -141,8 +141,8 @@ class StrategyConfig:
     trend_ma: int = 150
     vol_lookback: int = 20
     target_vol: float = 0.20
-    use_momentum_leverage_gate: bool = False
-    max_gross_exposure: float = 1.00
+    use_momentum_leverage_gate: bool = True
+    max_gross_exposure: float = 1.50
     normal_gross_cap: float = 1.00
     leverage_momentum_lookbacks: tuple = (63, 126, 252)
     leverage_on_required_positive: int = 3
@@ -382,12 +382,11 @@ def calculate_signal_target(prices, research, target_date, cfg):
         cfg.trend_ma - 1, cfg.vol_lookback,
     )
     eligible_dates = prices.index[warmup:]
-    cash_start = prices[cfg.cash].first_valid_index()
+    # The cash ETF never participates in selection or leverage signals. Replay
+    # eligible risky history even before the current cash ETF began trading.
     signal_dates = [
         date for date in previous_session.loc[month_ends].dropna()
-        if cash_start is not None
-        and cash_start <= date <= target_date
-        and date in eligible_dates
+        if date <= target_date and date in eligible_dates
     ]
     if target_date not in signal_dates:
         signal_dates.append(target_date)
