@@ -9,7 +9,7 @@ Strategy settings are read in `algo.py` and passed as `config` to
 `run_single_iteration`. Environment variables and their defaults:
 
 ```dotenv
-ETF_UNIVERSE=SPY,VXUS,TLT,GLD,VNQ
+ETF_UNIVERSE=SPY,VXUS,TLT,GLD
 CASH_ETF=SGOV
 HISTORY_START=2007-01-01
 TOP_N=2
@@ -19,8 +19,8 @@ MOMENTUM_WEIGHTS=0.50,0.30,0.20
 TREND_MA=150
 VOL_LOOKBACK=20
 TARGET_VOL=0.20
-MAX_GROSS_EXPOSURE=1.00
-USE_MOMENTUM_LEVERAGE_GATE=false
+MAX_GROSS_EXPOSURE=1.50
+USE_MOMENTUM_LEVERAGE_GATE=true
 NORMAL_GROSS_CAP=1.00
 LEVERAGE_MOMENTUM_LOOKBACKS=63,126,252
 LEVERAGE_ON_REQUIRED_POSITIVE=3
@@ -88,26 +88,24 @@ price before it exists. `--force-rebalance` bypasses the monthly calendar gate.
 Preview runs do not mark a month traded.
 Alpaca adjusted daily bars drive signals; unadjusted recent closes estimate order
 quantities. Results can differ from the notebook's Yahoo data and simulated fills.
-The default matches the notebook's unlevered SPY top-two variant. To opt into
-its gated leverage variant, set `USE_MOMENTUM_LEVERAGE_GATE=true` and
-`MAX_GROSS_EXPOSURE=1.50`. With the gate enabled, exposure can exceed
+The default follows the notebook's momentum-gated SPY top-two variant, with SGOV
+as the live cash ETF and a `MAX_GROSS_EXPOSURE=1.50` target cap. Set the cap to
+`1.00` for unlevered sizing. With the gate enabled, exposure can exceed
 `NORMAL_GROSS_CAP=1.00` after every selected ETF shows positive returns across
 all three leverage momentum horizons. The gate stays on while every selected
 ETF has at least two positive horizons. If the gate is disabled and the cap is
 raised above 1.00, volatility targeting can use leverage without the momentum
 check. Target caps apply at rebalance. Actual exposure can drift with prices.
 The strategy replays signals from the NYSE session before each historical
-month-end rebalance to reproduce selection and gate state. During leverage,
-the cash ETF stays at zero and `financing_value` reports the amount above 100%.
+month-end rebalance to reproduce selection and gate state, including risky
+ETF history before SGOV started trading. During leverage, the cash ETF stays
+at zero and `financing_value` reports the amount above 100%.
 
-If you switch `CASH_ETF` from BIL to SGOV, review any BIL held for the strategy
-before the next live rebalance. The switch leaves existing BIL outside the
-strategy's order plan.
-
-Before switching an existing QQQ allocation to SPY, reconcile any QQQ still
-held for this strategy. Symbols outside the configured universe are left alone.
-If the journal identifies an ETF that was previously selected and is still
-held outside the new universe, a `LIVE` run stops before submitting new orders.
+Before changing tickers, reconcile any retired strategy holdings such as VNQ
+or a previous cash ETF. Symbols outside the configured universe and cash
+setting are left alone. If the journal identifies a previously selected risky
+ETF that is still held outside the new universe, a `LIVE` run stops before
+submitting new orders.
 
 Keep the account-specific `.rotation-state-*.json` file on persistent storage
 (or supply `--state-path`). It records monthly completion and selection history.
