@@ -142,7 +142,7 @@ class StrategyConfig:
     vol_lookback: int = 20
     target_vol: float = 0.20
     use_momentum_leverage_gate: bool = True
-    max_gross_exposure: float = 1.50
+    max_gross_exposure: float = 1.25
     normal_gross_cap: float = 1.00
     leverage_momentum_lookbacks: tuple = (63, 126, 252)
     leverage_on_required_positive: int = 3
